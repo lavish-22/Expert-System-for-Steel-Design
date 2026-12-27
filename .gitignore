@@ -1,0 +1,40 @@
+# Python bytecode and test/tool caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local Python environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local environment variables and Streamlit secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+**/secrets.toml
+
+# Build and transient output
+build/
+dist/
+*.egg-info/
+*.log
+*.tmp
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+
+# Local editor settings
+.vscode/
+
+# Local database backups
+data/backups/
