@@ -27,6 +27,25 @@ class BeamDesignBranchTests(unittest.TestCase):
         # gating while retaining the IS 808:2021 section values.
         cls.sections = [replace(section, verification_status="verified", source="verified test fixture") for section in raw_sections]
 
+    def test_design_input_accepts_fe410_ui_keyword_arguments(self):
+        # Mirrors the page constructor call that previously failed on Cloud.
+        inputs = DesignInput(
+            5.0,
+            25.0,
+            250.0,
+            300.0,
+            0.0,
+            "Simply Supported",
+            "Laterally Restrained",
+            "User declaration",
+            "Yes",
+            fu_mpa=410.0,
+            material_grade="Fe 410",
+        )
+        self.assertEqual(inputs.fy_mpa, 250.0)
+        self.assertEqual(inputs.fu_mpa, 410.0)
+        self.assertEqual(inputs.material_grade, "Fe 410")
+
     def test_fe410_material_resolves_fy_and_fu_separately_by_thickness(self):
         section = next(item for item in self.sections if item.designation == "ISMB 300")
         inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410")
