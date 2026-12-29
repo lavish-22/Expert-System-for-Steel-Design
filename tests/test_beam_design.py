@@ -12,6 +12,7 @@ from calculations.beam_design import (
     check_section,
     classify_section,
     governing_design_utilization,
+    resolve_steel_strengths,
     select_lightest_section,
 )
 from calculations.section_database import load_sections
@@ -25,6 +26,39 @@ class BeamDesignBranchTests(unittest.TestCase):
         # These fixtures isolate the calculation engine from production provenance
         # gating while retaining the IS 808:2021 section values.
         cls.sections = [replace(section, verification_status="verified", source="verified test fixture") for section in raw_sections]
+
+    def test_fe410_material_resolves_fy_and_fu_separately_by_thickness(self):
+        section = next(item for item in self.sections if item.designation == "ISMB 300")
+        inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410")
+        strengths = resolve_steel_strengths(section, inputs)
+        self.assertEqual((strengths.fy_flange_mpa, strengths.fy_web_mpa, strengths.fu_mpa), (250.0, 250.0, 410.0))
+
+        thick_section = replace(section, tf_mm=25.0, tw_mm=45.0)
+        thick_strengths = resolve_steel_strengths(thick_section, inputs)
+        self.assertEqual((thick_strengths.fy_flange_mpa, thick_strengths.fy_web_mpa, thick_strengths.fu_mpa), (240.0, 230.0, 410.0))
+        thick_result = check_section(thick_section, inputs)
+        self.assertAlmostEqual(thick_result.shear_capacity_kn, thick_section.h_mm * thick_section.tw_mm * 230.0 / ((3.0 ** 0.5) * 1.10) / 1000.0, places=9)
+        self.assertAlmostEqual(thick_result.bending_capacity_kn_m, min(thick_section.zp_cm3 * 230.0 / 1.10, 1.2 * thick_section.ze_cm3 * 230.0 / 1.10) / 1000.0, places=9)
+
+    def test_fe410_live_trace_candidate_scan_and_reports_keep_fy_distinct_from_fu(self):
+        section = next(item for item in self.sections if item.designation == "ISMB 300")
+        inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410")
+        result = check_section(section, inputs)
+        trace = "\n".join(f"{step.title}: {step.substitution}; {step.result}" for step in result.steps)
+        self.assertIn("fy,flange=250 MPa", trace)
+        self.assertIn("fy,web=250 MPa", trace)
+        self.assertIn("fu=410.0 MPa", trace)
+        self.assertAlmostEqual(result.shear_capacity_kn, section.h_mm * section.tw_mm * 250.0 / ((3.0 ** 0.5) * 1.10) / 1000.0, places=9)
+        self.assertAlmostEqual(result.bending_capacity_kn_m, min(section.zp_cm3 * 250.0 / 1.10, 1.2 * section.ze_cm3 * 250.0 / 1.10) / 1000.0, places=9)
+
+        _, candidates = select_lightest_section(self.sections, inputs)
+        row = candidate_scan_row(next(entry for entry in candidates if entry.section.designation == section.designation))
+        self.assertEqual((row["fy,flange (MPa)"], row["fy,web (MPa)"], row["fu (MPa)"]), ("250", "250", "410"))
+
+        markdown = render_beam_report(result, inputs)
+        pdf_text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(render_beam_pdf(result, inputs))).pages)
+        self.assertIn("fy,flange = 250 MPa; fy,web = 250 MPa; fu = 410 MPa", markdown)
+        self.assertIn("fy,flange = 250 MPa; fy,web = 250 MPa; fu = 410 MPa", " ".join(pdf_text.split()))
 
     def test_production_section_uses_is808_verified_record(self):
         section = load_sections()[0]
@@ -48,6 +82,8 @@ class BeamDesignBranchTests(unittest.TestCase):
             check_section(self.sections[0], DesignInput(5.0, 25.0, 250.0, 300.0, dead_load_kn_m=-0.1, restraint_declaration="Yes"))
         with self.assertRaisesRegex(ValueError, "yield strength must be greater"):
             check_section(self.sections[0], DesignInput(5.0, 25.0, 0.0, 300.0, restraint_declaration="Yes"))
+        with self.assertRaisesRegex(ValueError, "ultimate tensile strength must be greater"):
+            check_section(self.sections[0], DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=0.0))
 
     def test_report_contains_restraint_declaration_and_assumption(self):
         result = check_section(self.sections[0], DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes"))
@@ -226,7 +262,7 @@ class BeamDesignBranchTests(unittest.TestCase):
         shear_capacity = section.h_mm * section.tw_mm * 250.0 / ((3.0 ** 0.5) * 1.10) / 1000.0
         service_load = (2.0 * 0.75 * shear_capacity / 1.0) / 1.5
         imposed_load = service_load - section.mass_kg_m * 9.81 / 1000.0
-        result = check_section(section, DesignInput(1.0, imposed_load, 250.0, 300.0, restraint_declaration="Yes"))
+        result = check_section(section, DesignInput(1.0, imposed_load, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410"))
 
         step = next(step for step in result.steps if step.title == "High-shear bending capacity")
         mfd = section.zfd_cm3 * 250.0 / 1.10 / 1000.0
@@ -237,6 +273,15 @@ class BeamDesignBranchTests(unittest.TestCase):
 
         self.assertEqual(step.status, "PASS")
         self.assertAlmostEqual(result.bending_capacity_kn_m, expected, places=9)
+        self.assertNotAlmostEqual(
+            result.bending_capacity_kn_m,
+            min(
+                mfd * 410.0 / 250.0 - p * (mfd * 410.0 / 250.0 - elastic_limit * 410.0 / 250.0),
+                elastic_limit * 410.0 / 250.0,
+                normal_md * 410.0 / 250.0,
+            ),
+            places=6,
+        )
         self.assertFalse(any("Clause 9.2.2(a) Mfd" in item for item in result.unverified_checks))
         self.assertEqual(result.overall_status, RESTRAINT_ASSUMPTION_STATUS)
 
@@ -255,10 +300,18 @@ class BeamDesignBranchTests(unittest.TestCase):
 
     def test_ismb300_normal_shear_does_not_reduce_bending(self):
         section = next(item for item in self.sections if item.designation == "ISMB 300")
-        result = check_section(section, DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes"))
+        result = check_section(section, DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0))
         normal_md = min(section.zp_cm3 * 250.0 / 1.10, 1.2 * section.ze_cm3 * 250.0 / 1.10) / 1000.0
         self.assertLessEqual(result.shear_kn, 0.6 * result.shear_capacity_kn)
         self.assertAlmostEqual(result.bending_capacity_kn_m, normal_md, places=6)
+        self.assertNotAlmostEqual(
+            result.bending_capacity_kn_m,
+            min(section.zp_cm3 * 410.0 / 1.10, 1.2 * section.ze_cm3 * 410.0 / 1.10) / 1000.0,
+            places=6,
+        )
+        expected_vd = section.h_mm * section.tw_mm * 250.0 / ((3.0 ** 0.5) * 1.10) / 1000.0
+        self.assertAlmostEqual(result.shear_capacity_kn, expected_vd, places=9)
+        self.assertNotAlmostEqual(result.shear_capacity_kn, section.h_mm * section.tw_mm * 410.0 / ((3.0 ** 0.5) * 1.10) / 1000.0, places=6)
 
     def test_ismb300_shear_at_vd_cannot_increase_bending_strength(self):
         section = next(item for item in self.sections if item.designation == "ISMB 300")
@@ -292,11 +345,12 @@ class BeamDesignBranchTests(unittest.TestCase):
 
     def test_semi_compact_uses_clause_9_2_2_b_without_beta(self):
         section = replace(self.sections[0], b_mm=140.0, tf_mm=5.0)
-        result = check_section(section, DesignInput(5.0, 10.0, 250.0, 300.0, restraint_declaration="Yes"))
+        result = check_section(section, DesignInput(5.0, 10.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410"))
         step = next(step for step in result.steps if step.title == "High-shear bending capacity")
         self.assertIn("9.2.2(b)", step.clause)
         self.assertNotIn("beta", step.formula.lower())
         self.assertAlmostEqual(result.bending_capacity_kn_m, section.ze_cm3 * 250.0 / 1.10 / 1000.0, places=6)
+        self.assertNotAlmostEqual(result.bending_capacity_kn_m, section.ze_cm3 * 410.0 / 1.10 / 1000.0, places=6)
 
     def test_shear_buckling_applicability_blocks_unverified_vd(self):
         section = replace(self.sections[0], h_mm=300.0, tw_mm=4.0)

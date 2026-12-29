@@ -105,11 +105,15 @@ if submitted:
     elif not sections:
         st.error("No section database is available, so the calculation cannot run.")
     else:
-        fy = {"Fe 250": 250.0, "Fe 345": 345.0, "Fe 410": 410.0}[steel_grade]
+        # Fe 410 is the IS 2062 E250 (Fe 410 W) designation: fy is
+        # thickness-dependent (Table 1), while fu is 410 MPa.
+        fy = {"Fe 250": 250.0, "Fe 345": 345.0, "Fe 410": 250.0}[steel_grade]
+        fu = 410.0 if steel_grade in {"Fe 250", "Fe 410"} else None
         divisor = float(deflection_limit.split("/")[1])
         inputs = DesignInput(
             float(span), float(imposed_load), fy, divisor, float(dead_load), support_condition,
             lateral_restraint, restraint_verification, restraint_declaration,
+            fu_mpa=fu, material_grade=steel_grade,
         )
         try:
             recommendation, checks = select_lightest_section(sections, inputs)
