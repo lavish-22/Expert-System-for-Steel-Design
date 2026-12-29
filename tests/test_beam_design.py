@@ -27,8 +27,8 @@ class BeamDesignBranchTests(unittest.TestCase):
         # gating while retaining the IS 808:2021 section values.
         cls.sections = [replace(section, verification_status="verified", source="verified test fixture") for section in raw_sections]
 
-    def test_design_input_accepts_fe410_ui_keyword_arguments(self):
-        # Mirrors the page constructor call that previously failed on Cloud.
+    def test_fe410_page_constructor_does_not_pass_unsupported_fu_keyword(self):
+        # Mirrors the page constructor call; fu is resolved from material_grade.
         inputs = DesignInput(
             5.0,
             25.0,
@@ -39,16 +39,16 @@ class BeamDesignBranchTests(unittest.TestCase):
             "Laterally Restrained",
             "User declaration",
             "Yes",
-            fu_mpa=410.0,
             material_grade="Fe 410",
         )
         self.assertEqual(inputs.fy_mpa, 250.0)
-        self.assertEqual(inputs.fu_mpa, 410.0)
         self.assertEqual(inputs.material_grade, "Fe 410")
+        strengths = resolve_steel_strengths(self.sections[0], inputs)
+        self.assertEqual((strengths.fy_flange_mpa, strengths.fy_web_mpa, strengths.fu_mpa), (250.0, 250.0, 410.0))
 
     def test_fe410_material_resolves_fy_and_fu_separately_by_thickness(self):
         section = next(item for item in self.sections if item.designation == "ISMB 300")
-        inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", fu_mpa=410.0, material_grade="Fe 410")
+        inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", material_grade="Fe 410")
         strengths = resolve_steel_strengths(section, inputs)
         self.assertEqual((strengths.fy_flange_mpa, strengths.fy_web_mpa, strengths.fu_mpa), (250.0, 250.0, 410.0))
 
@@ -58,6 +58,12 @@ class BeamDesignBranchTests(unittest.TestCase):
         thick_result = check_section(thick_section, inputs)
         self.assertAlmostEqual(thick_result.shear_capacity_kn, thick_section.h_mm * thick_section.tw_mm * 230.0 / ((3.0 ** 0.5) * 1.10) / 1000.0, places=9)
         self.assertAlmostEqual(thick_result.bending_capacity_kn_m, min(thick_section.zp_cm3 * 230.0 / 1.10, 1.2 * thick_section.ze_cm3 * 230.0 / 1.10) / 1000.0, places=9)
+
+    def test_fe250_grade_constructor_flow_keeps_ultimate_strength_separate(self):
+        section = next(item for item in self.sections if item.designation == "ISMB 300")
+        inputs = DesignInput(5.0, 25.0, 250.0, 300.0, restraint_declaration="Yes", material_grade="Fe 250")
+        result = check_section(section, inputs)
+        self.assertEqual((result.fy_flange_mpa, result.fy_web_mpa, result.fu_mpa), (250.0, 250.0, 410.0))
 
     def test_fe410_live_trace_candidate_scan_and_reports_keep_fy_distinct_from_fu(self):
         section = next(item for item in self.sections if item.designation == "ISMB 300")
